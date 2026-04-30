@@ -84,17 +84,18 @@ async def enroll_face(file: UploadFile = File(...)):
 @app.post("/analyze")
 async def analyze_event(
     file: UploadFile = File(...),
-    known_faces_json: str = Form(...) # Expecting JSON string of { "member_code": [vector], ... }
+    known_faces_json: str = Form(...),
+    save_dir: str = Form(None)  # Thư mục để lưu ảnh cắt (tùy chọn)
 ):
     """
-    Detect all faces in an image and match them against known vectors.
-    Uses RetinaFace for high accuracy in crowds.
+    Detect all faces in an image, match them, and optionally crop faces to 3x4 images.
     """
     try:
         # Read image
         contents = await file.read()
         nparr = np.frombuffer(contents, np.uint8)
         img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        h_img, w_img = img.shape[:2]
         
         # Parse known faces
         known_faces = json.loads(known_faces_json)
@@ -104,32 +105,27 @@ async def analyze_event(
             img_path=img,
             model_name=MODELS["recognition"],
             detector_backend=MODELS["detection"],
-            enforce_detection=False, # We want all potential faces
+            enforce_detection=False,
             align=True
         )
         
         results = []
         
-        # 2. Match each detected face with known vectors
-        for face in detected_faces:
+        # 2. Match each detected face and crop if requested
+        for i, face in enumerate(detected_faces):
             detected_embedding = np.array(face["embedding"])
             facial_area = face["facial_area"] # {x, y, w, h}
             
-            best_match = "unknown"
-            min_dist = 1.0 # Facenet512 uses cosine distance usually
+            x, y, w, h = facial_area["x"], facial_area["y"], facial_area["w"], facial_area["h"]
             
-            # Threshold for Facenet512 (can be tuned)
-            # Cosine distance threshold is typically around 0.3 - 0.4
+            best_match = "unknown"
+            min_dist = 1.0
             threshold = 0.4 
             
             for code, known_vector in known_faces.items():
                 known_embedding = np.array(known_vector)
-                
-                # Manual Cosine Distance calculation for speed
                 dot_product = np.dot(detected_embedding, known_embedding)
-                norm_a = np.linalg.norm(detected_embedding)
-                norm_b = np.linalg.norm(known_embedding)
-                cosine_similarity = dot_product / (norm_a * norm_b)
+                cosine_similarity = dot_product / (np.linalg.norm(detected_embedding) * np.linalg.norm(known_embedding))
                 dist = 1 - cosine_similarity
                 
                 if dist < min_dist:
@@ -137,14 +133,55 @@ async def analyze_event(
                     if dist < threshold:
                         best_match = code
             
+            # 3. Crop face to 3x4 ratio if save_dir is provided
+            face_url = None
+            if save_dir:
+                # Calculate 3:4 ratio crop
+                # Target: width = height * 0.75
+                # We add some padding (30%)
+                padding = 0.3
+                nw, nh = w * (1 + padding), h * (1 + padding)
+                
+                # Adjust to 3:4
+                if nw / nh > 0.75:
+                    nh = nw / 0.75
+                else:
+                    nw = nh * 0.75
+                
+                # Center the crop
+                nx = x + w/2 - nw/2
+                ny = y + h/2 - nh/2
+                
+                # Boundary check
+                nx, ny = max(0, int(nx)), max(0, int(ny))
+                nw, nh = min(w_img - nx, int(nw)), min(h_img - ny, int(nh))
+                
+                if nw > 0 and nh > 0:
+                    face_crop = img[ny:ny+nh, nx:nx+nw]
+                    # Resize to a standard size for UI (e.g., 300x400)
+                    face_crop = cv2.resize(face_crop, (300, 400))
+                    
+                    # Generate filename
+                    file_ext = file.filename.split('.')[-1]
+                    file_base = file.filename.split('.')[0]
+                    crop_filename = f"crop_{file_base}_{i}.jpg"
+                    crop_path = os.path.join(save_dir, crop_filename)
+                    
+                    if not os.path.exists(save_dir):
+                        os.makedirs(save_dir, exist_ok=True)
+                        
+                    cv2.imwrite(crop_path, face_crop)
+                    face_url = f"face_crops/{crop_filename}"
+
             results.append({
                 "code": best_match,
-                "confidence": 1 - min_dist,
+                "confidence": round(float(1 - min_dist), 4),
+                "face_url": face_url,
                 "box": {
-                    "x": facial_area["x"],
-                    "y": facial_area["y"],
-                    "w": facial_area["w"],
-                    "h": facial_area["h"]
+                    "x": x,
+                    "y": y,
+                    "w": w,
+                    "h": h
                 }
             })
             

@@ -13,6 +13,9 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 
+use App\Models\Member;
+use App\Models\PhotoTag;
+
 class AnalyzeEventJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
@@ -34,73 +37,111 @@ class AnalyzeEventJob implements ShouldQueue
     {
         $event = $this->event;
         $eventId = $event->id;
+        $aiServiceUrl = config('services.ai_service.url', 'http://localhost:8001');
         
-        // Cập nhật trạng thái bắt đầu
         Cache::put("event_{$eventId}_progress", [
-            'status' => 'Đang khởi động AI...',
+            'status' => 'Đang chuẩn bị dữ liệu AI...',
             'percent' => 5,
         ], 3600);
 
         try {
-            $pythonPath = env('PYTHON_PATH', 'python');
-            $scriptPath = base_path('python_ai/recognize_faces.py');
-            
-            // Đường dẫn đến thư mục ảnh của sự kiện này
-            // Laravel lưu trong storage/app/public/events/{event_id}
-            $eventDir = storage_path("app/public/events/{$eventId}");
-            
-            if (!is_dir($eventDir)) {
-                Cache::put("event_{$eventId}_progress", [
-                    'status' => 'Lỗi: Không tìm thấy thư mục ảnh!',
-                    'percent' => 0,
-                ], 3600);
-                return;
-            }
-
-            // Chỉ lấy những ảnh chưa được phân tích
-            $unanalyzedPhotos = $event->eventPhotos()
-                ->where('is_analyzed', false)
+            // 1. Get all known faces with vectors
+            $knownFaces = Member::whereNotNull('face_vector')
+                ->where('is_trained', true)
                 ->get()
-                ->map(fn($p) => basename($p->path))
+                ->pluck('face_vector', 'code')
                 ->toArray();
 
-            if (empty($unanalyzedPhotos)) {
-                Log::info("No unanalyzed photos for Event ID: {$eventId}");
+            if (empty($knownFaces)) {
+                Log::warning("No trained members with face vectors found.");
                 Cache::put("event_{$eventId}_progress", [
-                    'status' => 'Tất cả ảnh đã được phân tích trước đó!',
+                    'status' => 'Lỗi: Chưa có thành viên nào được huấn luyện!',
+                    'percent' => 0,
+                ], 3600);
+                return;
+            }
+
+            // 2. Get unanalyzed photos
+            $photos = $event->eventPhotos()->where('is_analyzed', false)->get();
+            $total = $photos->count();
+
+            if ($total == 0) {
+                Cache::put("event_{$eventId}_progress", [
+                    'status' => 'Tất cả ảnh đã được phân tích!',
                     'percent' => 100,
                 ], 3600);
                 return;
             }
 
-            Log::info("Starting AI Analysis for Event ID: {$eventId}. Processing " . count($unanalyzedPhotos) . " new photos.");
+            Log::info("Starting AI Analysis for Event ID: {$eventId}. Total photos: {$total}");
 
-            // Chuẩn bị danh sách file cho Python
-            $photosArg = implode(' ', array_map(fn($f) => "\"{$f}\"", $unanalyzedPhotos));
-
-            // Chạy lệnh Python
-            $command = "{$pythonPath} \"{$scriptPath}\" --event-dir \"{$eventDir}\" --event-name \"{$event->name}\" --event-id \"{$eventId}\" --photos {$photosArg}";
-            
-            Cache::put("event_{$eventId}_progress", [
-                'status' => 'Đang nhận diện khuôn mặt...',
-                'percent' => 20,
-            ], 3600);
-
-            $result = Process::timeout(3600)->run($command);
-
-            if ($result->successful()) {
-                Log::info("AI Analysis completed for Event ID: {$eventId}");
+            // 3. Process each photo
+            foreach ($photos as $index => $photo) {
+                $currentPercent = 10 + round(($index / $total) * 90);
                 Cache::put("event_{$eventId}_progress", [
-                    'status' => 'Hoàn tất phân tích!',
-                    'percent' => 100,
+                    'status' => "Đang nhận diện khuôn mặt ảnh " . ($index + 1) . "/{$total}...",
+                    'percent' => $currentPercent,
                 ], 3600);
-            } else {
-                Log::error("AI Analysis failed for Event ID: {$eventId}. Error: " . $result->errorOutput());
-                Cache::put("event_{$eventId}_progress", [
-                    'status' => 'Lỗi trong quá trình chạy AI!',
-                    'percent' => 0,
-                ], 3600);
+
+                $photoPath = storage_path('app/public/' . $photo->path);
+                if (!file_exists($photoPath)) {
+                    Log::error("Photo file not found: {$photoPath}");
+                    continue;
+                }
+
+                // Call AI Service
+                $saveDir = storage_path('app/public/face_crops');
+                
+                $response = Http::timeout(120)->attach(
+                    'file', file_get_contents($photoPath), basename($photoPath)
+                )->post("{$aiServiceUrl}/analyze", [
+                    'known_faces_json' => json_encode($knownFaces),
+                    'save_dir' => $saveDir
+                ]);
+
+                if ($response->successful()) {
+                    $data = $response->json();
+                    
+                    // Get image dimensions for percentage calculation
+                    $imageSize = getimagesize($photoPath);
+                    $imgW = $imageSize[0];
+                    $imgH = $imageSize[1];
+
+                    // Create tags for each match
+                    foreach ($data['matches'] as $match) {
+                        $member = null;
+                        $label = 'Chưa rõ';
+                        
+                        if ($match['code'] !== 'unknown') {
+                            $member = Member::where('code', $match['code'])->first();
+                            if ($member) {
+                                $label = $member->name;
+                            }
+                        }
+
+                        PhotoTag::create([
+                            'event_photo_id' => $photo->id,
+                            'member_id' => $member ? $member->id : null,
+                            'label' => $label,
+                            'x_percent' => ($match['box']['x'] / $imgW) * 100,
+                            'y_percent' => ($match['box']['y'] / $imgH) * 100,
+                            'width_percent' => ($match['box']['w'] / $imgW) * 100,
+                            'height_percent' => ($match['box']['h'] / $imgH) * 100,
+                            'face_crop_path' => $match['face_url'] ?? null,
+                        ]);
+                    }
+
+                    $photo->update(['is_analyzed' => true]);
+                    Log::info("Analyzed photo ID: {$photo->id}. Found " . count($data['matches']) . " faces.");
+                } else {
+                    Log::error("AI Service failed for photo {$photo->id}: " . $response->body());
+                }
             }
+
+            Cache::put("event_{$eventId}_progress", [
+                'status' => 'Hoàn tất phân tích sự kiện!',
+                'percent' => 100,
+            ], 3600);
 
         } catch (\Exception $e) {
             Log::error("AnalyzeEventJob Error: " . $e->getMessage());

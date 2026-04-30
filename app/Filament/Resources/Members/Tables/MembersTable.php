@@ -52,14 +52,22 @@ class MembersTable
                 //
             ])
             ->actions([
-                \Filament\Actions\Action::make('train_single_ai')
-                    ->label('Huấn luyện')
-                    ->icon('heroicon-o-academic-cap')
-                    ->color('success')
+                \Filament\Actions\Action::make('retrain_ai')
+                    ->label('Huấn luyện lại')
+                    ->icon('heroicon-o-arrow-path')
+                    ->color('warning')
+                    ->requiresConfirmation()
+                    ->modalHeading('Huấn luyện lại AI cho thành viên')
+                    ->modalDescription('Bạn có chắc chắn muốn huấn luyện lại cho thành viên này không? Trạng thái sẽ được chuyển về "Chờ huấn luyện".')
                     ->action(function ($record) {
-                        \App\Jobs\TrainAiJob::dispatch($record);
+                        $record->update([
+                            'is_trained' => false,
+                            'face_vector' => null,
+                        ]);
+
                         \Filament\Notifications\Notification::make()
-                            ->title('Đang huấn luyện AI cho ' . $record->name)
+                            ->title('Đã đặt lại trạng thái cho ' . $record->name)
+                            ->body('Thành viên đã sẵn sàng để huấn luyện lại.')
                             ->success()
                             ->send();
                     }),

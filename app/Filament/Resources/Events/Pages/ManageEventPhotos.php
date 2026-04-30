@@ -101,10 +101,10 @@ class ManageEventPhotos extends Page implements HasTable
                     ->action(function (EventPhoto $record) {
                         $record->update(['is_analyzed' => false]);
                         $record->photoTags()->delete();
-                        \App\Jobs\AnalyzeEventJob::dispatch($record->event);
                         
                         Notification::make()
-                            ->title('Đã đưa vào hàng đợi phân tích lại!')
+                            ->title('Đã chuyển trạng thái về chờ phân tích!')
+                            ->body('Ảnh này sẽ được xử lý khi bạn nhấn "Phân tích ảnh mới".')
                             ->success()
                             ->send();
                     }),

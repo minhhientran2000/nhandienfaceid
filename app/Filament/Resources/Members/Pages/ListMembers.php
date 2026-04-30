@@ -23,7 +23,7 @@ class ListMembers extends ListRecords
                     \App\Jobs\TrainAiJob::dispatch();
                     \Filament\Notifications\Notification::make()
                         ->title('Đang bắt đầu huấn luyện AI...')
-                        ->body('Hệ thống đang nạp lại khuôn mặt thành viên. Quá trình này chạy ngầm.')
+                        ->body('Hệ thống đang huấn luyện cho các thành viên có trạng thái "Chờ huấn luyện". Quá trình này chạy ngầm.')
                         ->success()
                         ->send();
                 }),
