@@ -1,0 +1,9 @@
+{
+    "laravel_api_url": "http://127.0.0.1:8002/api/ai/process-result",
+    "api_token": "your-secret-token-here",
+    "sample_photos_dir": "Anh_Mau",
+    "events_photos_dir": "Su_Kien",
+    "encodings_file": "face_encodings.pkl",
+    "tolerance": 0.42,
+    "model": "hog"
+}
