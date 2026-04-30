@@ -15,7 +15,22 @@ class Member extends Model
         'name',
         'role',
         'sample_photo_path',
+        'is_trained',
+        'face_vector',
     ];
+
+    /**
+     * Get the attributes that should be cast.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'is_trained' => 'boolean',
+            'face_vector' => 'array',
+        ];
+    }
 
     public function photoTags()
     {

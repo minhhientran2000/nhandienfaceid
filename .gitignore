@@ -24,3 +24,11 @@ Homestead.yaml
 Thumbs.db
 /.agent/
 GEMINI.md
+# AI Service
+/ai_service/venv/
+/ai_service/__pycache__/
+/ai_service/models/
+/ai_service/storage/
+*.pkl
+*.pyc
+__pycache__/

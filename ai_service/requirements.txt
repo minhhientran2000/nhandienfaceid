@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+python-multipart
+deepface
+retina-face
+tf-keras
+opencv-python
+numpy
+requests
